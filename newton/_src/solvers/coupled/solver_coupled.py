@@ -360,11 +360,44 @@ def _sync_free_root_joint_state_kernel(
 
 
 @wp.kernel(module="unique", enable_backward=False)
-def _copy_mapped_rows_kernel(local_to_global: wp.array[int], src: wp.array[Any], dst: wp.array[Any]):
+def _copy_mapped_rows_1d_kernel(local_to_global: wp.array[int], src: wp.array[Any], dst: wp.array[Any]):
     local_id = wp.tid()
     global_id = local_to_global[local_id]
     if global_id >= 0:
         dst[local_id] = src[global_id]
+
+
+@wp.kernel(module="unique", enable_backward=False)
+def _copy_mapped_rows_2d_kernel(local_to_global: wp.array[int], src: wp.array2d[Any], dst: wp.array2d[Any]):
+    local_id, j = wp.tid()
+    global_id = local_to_global[local_id]
+    if global_id >= 0:
+        dst[local_id, j] = src[global_id, j]
+
+
+@wp.kernel(module="unique", enable_backward=False)
+def _copy_mapped_rows_3d_kernel(local_to_global: wp.array[int], src: wp.array3d[Any], dst: wp.array3d[Any]):
+    local_id, j, k = wp.tid()
+    global_id = local_to_global[local_id]
+    if global_id >= 0:
+        dst[local_id, j, k] = src[global_id, j, k]
+
+
+@wp.kernel(module="unique", enable_backward=False)
+def _copy_mapped_rows_4d_kernel(local_to_global: wp.array[int], src: wp.array4d[Any], dst: wp.array4d[Any]):
+    local_id, j, k, l = wp.tid()
+    global_id = local_to_global[local_id]
+    if global_id >= 0:
+        dst[local_id, j, k, l] = src[global_id, j, k, l]
+
+
+# Array ndim -> kernel that copies the mapped rows of an array
+_COPY_MAPPED_ROWS_KERNELS = {
+    1: _copy_mapped_rows_1d_kernel,
+    2: _copy_mapped_rows_2d_kernel,
+    3: _copy_mapped_rows_3d_kernel,
+    4: _copy_mapped_rows_4d_kernel,
+}
 
 
 def _coupling_endpoint_arrays(
@@ -4052,8 +4085,8 @@ def _copy_mapped_control_attribute(
     if has_unmapped_rows:
         # Unmapped rows keep their entry-local values.
         wp.launch(
-            _copy_mapped_rows_kernel,
-            dim=dst.shape[0],
+            _COPY_MAPPED_ROWS_KERNELS[dst.ndim],
+            dim=dst.shape,
             inputs=[local_to_global, src, dst],
             device=dst.device,
         )

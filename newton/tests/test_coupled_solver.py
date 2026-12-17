@@ -133,6 +133,21 @@ class _ControlRecordingSolver(SolverBase, CouplingInterface):
             wp.copy(state_out.joint_qd, state_in.joint_qd)
 
 
+class _ControlKeepingSolver(SolverBase, CouplingInterface):
+    """Test solver that keeps the entry-local control of its last step without reading it."""
+
+    def __init__(self, model):
+        super().__init__(model)
+        self.control = None
+
+    def step(self, state_in, state_out, control, contacts, dt):
+        del contacts, dt
+        self.control = control
+        if state_in.body_q is not None and state_out.body_q is not None:
+            wp.copy(state_out.body_q, state_in.body_q)
+            wp.copy(state_out.body_qd, state_in.body_qd)
+
+
 class _FullSurfaceControlRecordingSolver(_ControlRecordingSolver):
     """Test solver that accepts full-surface soft contacts."""
 
@@ -3200,6 +3215,65 @@ add_function_test(
     TestSolverCoupledBasic,
     "test_coupled_model_omits_rod_with_replaced_joint",
     test_coupled_model_omits_rod_with_replaced_joint,
+    devices=get_test_devices(),
+)
+
+
+def _custom_control_arrays_skip_free_root_rows(test, device):
+    """Copy array-valued joint controls of an entry's own joints, but not of its synthesized FREE root."""
+    builder = newton.ModelBuilder()
+    builder.add_custom_attribute(
+        newton.ModelBuilder.CustomAttribute(
+            name="gain_pair",
+            frequency=newton.Model.AttributeFrequency.JOINT_DOF,
+            assignment=newton.Model.AttributeAssignment.CONTROL,
+            dtype=wp.float32,
+            default=(0.0, 0.0),
+        )
+    )
+    inertia = wp.mat33(np.eye(3) * 0.01)
+    links = [
+        builder.add_link(xform=wp.transform(wp.vec3(0.3 * i, 0.0, 0.0), wp.quat_identity()), mass=1.0, inertia=inertia)
+        for i in range(3)
+    ]
+    joints = [builder.add_joint_free(links[0])]
+    for child in range(1, len(links)):
+        joints.append(
+            builder.add_joint_ball(
+                links[child - 1],
+                links[child],
+                parent_xform=wp.transform(wp.vec3(0.15, 0.0, 0.0), wp.quat_identity()),
+                child_xform=wp.transform(wp.vec3(-0.15, 0.0, 0.0), wp.quat_identity()),
+            )
+        )
+    builder.add_articulation(joints)
+    model = builder.finalize(device=device)
+    # The lower entry replaces the cut ball joint with a FREE root and keeps the last ball joint.
+    coupled = SolverCoupled(
+        model=model,
+        entries=[
+            SolverCoupled.Entry(name="upper", solver=_ControlKeepingSolver, bodies=links[:1], joints=joints[:1]),
+            SolverCoupled.Entry(name="lower", solver=_ControlKeepingSolver, bodies=links[1:], joints=joints[2:]),
+        ],
+    )
+    dof_map = coupled._entries["lower"].joint_dof_local_to_global.numpy()
+    test.assertEqual(int(np.count_nonzero(dof_map < 0)), 6)
+    control = model.control()
+    values = np.arange(1.0, 2.0 * model.joint_dof_count + 1.0, dtype=np.float32).reshape(-1, 2)
+    control.gain_pair.assign(values)
+
+    coupled.step(model.state(), model.state(), control, contacts=None, dt=1.0 / 60.0)
+
+    lower = coupled.solver("lower").control.gain_pair.numpy()
+    mapped = dof_map >= 0
+    np.testing.assert_array_equal(lower[mapped], values[dof_map[mapped]])
+    np.testing.assert_array_equal(lower[~mapped], 0.0)
+
+
+add_function_test(
+    TestSolverCoupledBasic,
+    "test_custom_control_arrays_skip_free_root_rows",
+    _custom_control_arrays_skip_free_root_rows,
     devices=get_test_devices(),
 )
 
